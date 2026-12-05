@@ -1,0 +1,4 @@
+{$DOMAIN:localhost} {
+    encode gzip zstd
+    reverse_proxy quantpulse:8000
+}

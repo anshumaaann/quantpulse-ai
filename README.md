@@ -117,6 +117,35 @@ npm run dev
 
 ---
 
+## Open-Source Self-Hosting & Deployment
+
+QuantPulse AI includes an open-source, vendor-lock-free deployment stack (`Dockerfile` + `docker-compose.yml` + `Caddyfile` + GitHub Actions GHCR CI/CD):
+
+### Option A: Docker Compose + Caddy (Automatic HTTPS on Any Linux VM / Oracle Free Tier / VPS)
+```bash
+git clone https://github.com/anshumaaann/quantpulse-ai.git
+cd quantpulse-ai
+
+# Run HTTP on port 8000
+docker compose up -d --build
+
+# Or run with Caddy open-source reverse proxy & automatic Let's Encrypt HTTPS + WebSockets:
+DOMAIN=your-domain.com docker compose --profile https up -d --build
+```
+
+### Option B: Open-Source PaaS (Coolify / Dokploy / CapRover)
+Deploy with auto-SSL and push-to-deploy from GitHub using open-source PaaS platforms:
+* **[Coolify](https://coolify.io/)** (Apache-2.0): Point to `anshumaaann/quantpulse-ai` → select **Dockerfile** build pack → port `8000`.
+* **[Dokploy](https://dokploy.com/)** (Apache-2.0): Connect GitHub repo → deploy `Dockerfile` or `docker-compose.yml`.
+
+### Option C: Pre-Built Container Image (GitHub Container Registry)
+Every push to `main` runs `.github/workflows/ci.yml` (`pytest` + `vite build`) and publishes `ghcr.io/anshumaaann/quantpulse-ai:latest`:
+```bash
+docker run -d -p 8000:8000 --restart unless-stopped ghcr.io/anshumaaann/quantpulse-ai:latest
+```
+
+---
+
 ## Running Tests & Production Build
 
 ```powershell
