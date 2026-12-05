@@ -175,9 +175,39 @@ async def _fetch_binance_klines(symbol: str, interval: str = "1d", limit: int = 
         except Exception:
             continue
 
-    # Fallback via Yahoo Finance crypto pair e.g. BTC-USD
+    # Fallback 1: OKX public spot candles (works globally on cloud IPs)
+    okx_inst = symbol.replace("USDT", "-USDT") if symbol.endswith("USDT") else symbol
+    okx_bar = {"1h": "1H", "4h": "4H", "1d": "1D"}.get(interval, "1D")
+    try:
+        resp = await client.get(
+            "https://www.okx.com/api/v5/market/candles",
+            params={"instId": okx_inst, "bar": okx_bar, "limit": str(min(limit, 300))},
+            timeout=5.0,
+        )
+        if resp.status_code == 200:
+            raw_okx = resp.json().get("data", [])
+            if isinstance(raw_okx, list) and len(raw_okx) >= 20:
+                bars = []
+                for k in reversed(raw_okx):
+                    ts = datetime.fromtimestamp(int(k[0]) / 1000.0, tz=timezone.utc)
+                    t_str = ts.strftime("%Y-%m-%d %H:%M") if interval != "1d" else ts.strftime("%Y-%m-%d")
+                    bars.append(
+                        {
+                            "time": t_str,
+                            "open": float(k[1]),
+                            "high": float(k[2]),
+                            "low": float(k[3]),
+                            "close": float(k[4]),
+                            "volume": float(k[5]),
+                        }
+                    )
+                return _cache_set(cache_key, (bars, "live"))
+    except Exception:
+        pass
+
+    # Fallback 2 via Yahoo Finance crypto pair e.g. BTC-USD
     base_sym = symbol.replace("USDT", "-USD")
-    bars, src = await _fetch_yahoo_ohlcv(base_sym, range_str="6mo", interval="1d")
+    bars, src = await _fetch_yahoo_ohlcv(base_sym, range_str="1y" if limit > 200 else "6mo", interval="1d")
     if src == "live":
         return _cache_set(cache_key, (bars, "live"))
 
@@ -253,6 +283,45 @@ async def _fetch_binance_perp_metrics() -> dict[str, dict[str, Any]]:
 
         if result:
             await asyncio.gather(*[_get_perp_extra(c["symbol"]) for c in CRYPTO_UNIVERSE])
+            return _cache_set("binance_perp_metrics", result)
+
+        # Fallback: OKX Public Swap OI + Funding Rates (when Binance Futures is geo-blocked)
+        try:
+            oi_resp = await client.get(
+                "https://www.okx.com/api/v5/public/open-interest",
+                params={"instType": "SWAP"},
+                timeout=4.0,
+            )
+            oi_map: dict[str, float] = {}
+            if oi_resp.status_code == 200:
+                for row in oi_resp.json().get("data", []):
+                    inst_id = row.get("instId", "")
+                    if inst_id.endswith("-USDT-SWAP"):
+                        sym_key = inst_id.replace("-USDT-SWAP", "USDT")
+                        oi_map[sym_key] = round(float(row.get("oiCcy") or 0.0), 2)
+
+            async def _okx_fund(c_sym: str) -> None:
+                base = c_sym.replace("USDT", "")
+                try:
+                    fr = await client.get(
+                        "https://www.okx.com/api/v5/public/funding-rate",
+                        params={"instId": f"{base}-USDT-SWAP"},
+                        timeout=3.5,
+                    )
+                    if fr.status_code == 200:
+                        arr = fr.json().get("data", [])
+                        if arr:
+                            rate = float(arr[0].get("fundingRate") or 0.0) * 100.0
+                            entry = result.setdefault(c_sym, {})
+                            entry["funding_rate_pct"] = round(rate, 4)
+                            if c_sym in oi_map:
+                                entry["open_interest"] = oi_map[c_sym]
+                except Exception:
+                    pass
+
+            await asyncio.gather(*[_okx_fund(c["symbol"]) for c in CRYPTO_UNIVERSE])
+        except Exception:
+            pass
 
         return _cache_set("binance_perp_metrics", result)
 
@@ -872,27 +941,56 @@ async def fetch_live_crypto_ticks() -> list[dict[str, Any]]:
     ]
     import json
     params = {"symbols": json.dumps(symbols, separators=(",", ":"))}
-    async with httpx.AsyncClient(timeout=4.0, headers=_HTTP_HEADERS) as client:
-        for url in endpoints:
-            try:
-                r = await client.get(url, params=params)
-                if r.status_code == 200:
-                    data = r.json()
-                    if isinstance(data, list):
-                        return [
-                            {
-                                "symbol": row["symbol"],
-                                "market": "crypto",
-                                "price": float(row["lastPrice"]),
-                                "change_pct": round(float(row["priceChangePercent"]), 2),
-                                "high_24h": float(row["highPrice"]),
-                                "low_24h": float(row["lowPrice"]),
-                                "volume_quote": float(row["quoteVolume"]),
-                            }
-                            for row in data
-                        ]
-            except Exception:
-                continue
+    client = _get_http_client()
+    for url in endpoints:
+        try:
+            r = await client.get(url, params=params, timeout=3.5)
+            if r.status_code == 200:
+                data = r.json()
+                if isinstance(data, list) and len(data) > 0:
+                    return [
+                        {
+                            "symbol": row["symbol"],
+                            "market": "crypto",
+                            "price": float(row["lastPrice"]),
+                            "change_pct": round(float(row["priceChangePercent"]), 2),
+                            "high_24h": float(row["highPrice"]),
+                            "low_24h": float(row["lowPrice"]),
+                            "volume_quote": float(row["quoteVolume"]),
+                        }
+                        for row in data
+                    ]
+        except Exception:
+            continue
+
+    # Global fallback: OKX Spot Tickers (works on Singapore/US cloud servers)
+    wanted_okx = {f"{s.replace('USDT', '')}-USDT": s for s in symbols}
+    try:
+        r = await client.get("https://www.okx.com/api/v5/market/tickers", params={"instType": "SPOT"}, timeout=4.5)
+        if r.status_code == 200:
+            ticks = []
+            for row in r.json().get("data", []):
+                sym = wanted_okx.get(row.get("instId", ""))
+                if not sym:
+                    continue
+                last_px = float(row.get("last") or 0.0)
+                open_px = float(row.get("open24h") or last_px)
+                chg = ((last_px - open_px) / open_px * 100.0) if open_px > 0 else 0.0
+                ticks.append(
+                    {
+                        "symbol": sym,
+                        "market": "crypto",
+                        "price": last_px,
+                        "change_pct": round(chg, 2),
+                        "high_24h": float(row.get("high24h") or last_px),
+                        "low_24h": float(row.get("low24h") or last_px),
+                        "volume_quote": float(row.get("volCcy24h") or 0.0),
+                    }
+                )
+            if ticks:
+                return ticks
+    except Exception:
+        pass
     return []
 
 
