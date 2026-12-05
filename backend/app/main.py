@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.services.ai_analyst import answer_quant_query
@@ -156,3 +160,26 @@ async def ws_ticker(websocket: WebSocket) -> None:
 @app.post("/api/ai/ask")
 async def ai_ask(req: AskRequest) -> dict:
     return await answer_quant_query(req.question)
+
+
+# Serve built React/Vite SPA in production when static bundle is present
+_CANDIDATE_STATIC = [
+    Path(os.environ["STATIC_DIR"]) if os.environ.get("STATIC_DIR") else None,
+    Path(__file__).resolve().parent.parent / "static",
+    Path(__file__).resolve().parent.parent.parent / "frontend" / "dist",
+]
+_STATIC_DIR = next((p for p in _CANDIDATE_STATIC if p is not None and (p / "index.html").is_file()), None)
+
+if _STATIC_DIR is not None:
+    _assets_dir = _STATIC_DIR / "assets"
+    if _assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(_assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa(full_path: str) -> FileResponse:
+        if full_path.startswith(("api/", "ws/")):
+            raise HTTPException(status_code=404, detail="Not found")
+        target = (_STATIC_DIR / full_path).resolve()
+        if full_path and target.is_file() and _STATIC_DIR.resolve() in target.parents:
+            return FileResponse(str(target))
+        return FileResponse(str(_STATIC_DIR / "index.html"))
