@@ -108,6 +108,7 @@ def test_api_health_and_universe() -> None:
     r = client.get("/api/health")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
+    assert client.head("/api/health").status_code == 200
 
     u = client.get("/api/universe")
     assert u.status_code == 200
