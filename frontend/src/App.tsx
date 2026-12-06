@@ -8,6 +8,7 @@ import {
   Compass,
   Flame,
   FlaskConical,
+  Globe,
   Layers,
   Pause,
   Play,
@@ -34,7 +35,7 @@ import type {
   ScreenerItem,
 } from "./types";
 
-type TabId = "overview" | "screener" | "analyzer" | "fno" | "options" | "backtest" | "desk" | "copilot";
+export type TabId = "overview" | "screener" | "analyzer" | "fno" | "options" | "backtest" | "desk" | "copilot";
 
 function loadJson<T>(key: string, fallback: T): T {
   try {
@@ -45,11 +46,17 @@ function loadJson<T>(key: string, fallback: T): T {
   }
 }
 
+const DEFAULT_SYMBOL_BY_MARKET: Record<MarketType, string> = {
+  india: "NIFTY",
+  us: "SPY",
+  crypto: "BTCUSDT",
+};
+
 export function App() {
   const [tab, setTab] = useState<TabId>("overview");
+  const [activeMarket, setActiveMarket] = useState<"all" | MarketType>("all");
   const [selectedSymbol, setSelectedSymbol] = useState("NIFTY");
   const [selectedMarket, setSelectedMarket] = useState<MarketType>("india");
-  const [marketFilter, setMarketFilter] = useState<"all" | MarketType>("all");
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [screenerItems, setScreenerItems] = useState<ScreenerItem[]>([]);
@@ -154,7 +161,6 @@ export function App() {
             prevPricesRef.current[t.symbol] = t.price;
           }
 
-          // Evaluate live price alerts against incoming ticks
           setAlerts((prevAlerts) => {
             let changed = false;
             const updated = prevAlerts.map((a) => {
@@ -166,7 +172,9 @@ export function App() {
                 (a.condition === "BELOW" && tick.price <= a.price);
               if (hit) {
                 changed = true;
-                setAlertBanner(`ALERT TRIGGERED: ${a.display} ${a.condition === "ABOVE" ? "crossed above" : "dropped below"} ${a.price} (Live: ${tick.price})`);
+                setAlertBanner(
+                  `ALERT TRIGGERED: ${a.display} ${a.condition === "ABOVE" ? "crossed above" : "dropped below"} ${a.price} (Live: ${tick.price})`,
+                );
                 return { ...a, triggered: true };
               }
               return a;
@@ -228,22 +236,24 @@ export function App() {
     };
   }, [livePaused]);
 
+  const handleMarketSelect = (mkt: "all" | MarketType) => {
+    setActiveMarket(mkt);
+    if (mkt !== "all" && selectedMarket !== mkt) {
+      setSelectedMarket(mkt);
+      setSelectedSymbol(DEFAULT_SYMBOL_BY_MARKET[mkt]);
+    }
+  };
+
   const toggleWatchlist = (sym: string) => {
     setWatchlist((prev) => (prev.includes(sym) ? prev.filter((x) => x !== sym) : [...prev, sym]));
   };
 
   const addPaperTrade = (trade: Omit<PaperTrade, "id" | "opened_at">) => {
-    setPaperTrades((prev) => [
-      { ...trade, id: `${Date.now()}`, opened_at: new Date().toISOString() },
-      ...prev,
-    ]);
+    setPaperTrades((prev) => [{ ...trade, id: `${Date.now()}`, opened_at: new Date().toISOString() }, ...prev]);
   };
 
   const addAlert = (alert: Omit<PriceAlert, "id" | "triggered" | "created_at">) => {
-    setAlerts((prev) => [
-      { ...alert, id: `${Date.now()}`, triggered: false, created_at: new Date().toISOString() },
-      ...prev,
-    ]);
+    setAlerts((prev) => [{ ...alert, id: `${Date.now()}`, triggered: false, created_at: new Date().toISOString() }, ...prev]);
   };
 
   const openAsset = (symbol: string, market: MarketType) => {
@@ -264,28 +274,76 @@ export function App() {
     setTab("backtest");
   };
 
-  const navItems: { id: TabId; label: string; icon: React.ReactNode }[] = [
-    { id: "overview", label: "Market Pulse", icon: <Compass className="h-4 w-4" /> },
-    { id: "screener", label: "AI Screener", icon: <Flame className="h-4 w-4" /> },
-    { id: "analyzer", label: "Deep Analyzer", icon: <BarChart3 className="h-4 w-4" /> },
-    { id: "fno", label: "F&O & Perps", icon: <Activity className="h-4 w-4" /> },
-    { id: "options", label: "Option Chain", icon: <Layers className="h-4 w-4" /> },
-    { id: "backtest", label: "Backtester", icon: <FlaskConical className="h-4 w-4" /> },
+  const navGroups: {
+    group: string;
+    items: { id: TabId; label: string; badge?: string; icon: React.ReactNode }[];
+  }[] = [
     {
-      id: "desk",
-      label: `My Desk${paperTrades.length > 0 ? ` (${paperTrades.length})` : ""}`,
-      icon: <Briefcase className="h-4 w-4" />,
+      group: "Spot & Technicals",
+      items: [
+        { id: "overview", label: "Market Pulse", icon: <Compass className="h-3.5 w-3.5" /> },
+        { id: "screener", label: "Spot Screener", icon: <Flame className="h-3.5 w-3.5" /> },
+        { id: "analyzer", label: "Chart & Setup", icon: <BarChart3 className="h-3.5 w-3.5" /> },
+      ],
     },
-    { id: "copilot", label: "AI Copilot", icon: <Bot className="h-4 w-4" /> },
+    {
+      group: "Derivatives (F&O / Options)",
+      items: [
+        { id: "fno", label: "Futures & Perps", icon: <Activity className="h-3.5 w-3.5" /> },
+        { id: "options", label: "Option Chain Lab", icon: <Layers className="h-3.5 w-3.5" /> },
+      ],
+    },
+    {
+      group: "Quant & Desk",
+      items: [
+        { id: "backtest", label: "1Y Backtester", icon: <FlaskConical className="h-3.5 w-3.5" /> },
+        {
+          id: "desk",
+          label: `My Desk${paperTrades.length > 0 ? ` (${paperTrades.length})` : ""}`,
+          icon: <Briefcase className="h-3.5 w-3.5" />,
+        },
+        { id: "copilot", label: "AI Copilot", icon: <Bot className="h-3.5 w-3.5" /> },
+      ],
+    },
   ];
 
-  const tapeItems = screenerItems.slice(0, 14);
+  const marketTabs: {
+    id: "all" | MarketType;
+    label: string;
+    sub: string;
+    dot?: "live" | "closed";
+  }[] = [
+    { id: "all", label: "All Markets", sub: "Global" },
+    {
+      id: "india",
+      label: "India (NSE / F&O)",
+      sub: "INR ₹",
+      dot: sessions?.india?.is_open ? "live" : "closed",
+    },
+    {
+      id: "us",
+      label: "US (NYSE / NASDAQ)",
+      sub: "USD $",
+      dot: sessions?.us?.is_open ? "live" : "closed",
+    },
+    {
+      id: "crypto",
+      label: "Crypto (Spot & Perps)",
+      sub: "24/7",
+      dot: "live",
+    },
+  ];
+
+  const tapePool =
+    activeMarket === "all" ? screenerItems : screenerItems.filter((x) => x.market === activeMarket);
+  const tapeItems = tapePool.slice(0, 14);
 
   return (
     <div className="terminal-bg min-h-screen text-slate-100">
-      {/* Top Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#050811]/85 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3">
+      {/* Top Sticky Header */}
+      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#050811]/90 backdrop-blur-xl">
+        {/* Tier 1: Brand + Market Context Selector + Stream Controls */}
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-2.5">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 via-teal-400 to-emerald-400 text-sm font-black text-slate-950 shadow-lg shadow-cyan-500/25">
               QP
@@ -306,32 +364,46 @@ export function App() {
                   {wsConnected && !livePaused ? `LIVE ${lastTickAt || "1.5s"}` : "PAUSED"}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400">Crypto · India NSE/F&O · US Equities · Option Chains</p>
+              <p className="text-[10px] text-slate-400">Multi-Market Spot · Futures & Perps · Option Chains</p>
             </div>
           </div>
 
-          <nav className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-800/80 bg-slate-900/60 p-1">
-            {navItems.map((n) => (
-              <button
-                key={n.id}
-                onClick={() => setTab(n.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
-                  tab === n.id
-                    ? "bg-gradient-to-r from-cyan-400 to-teal-400 text-slate-950 shadow-sm shadow-cyan-500/30"
-                    : "text-slate-300 hover:bg-slate-800/70 hover:text-white"
-                }`}
-              >
-                {n.icon}
-                {n.label}
-              </button>
-            ))}
-          </nav>
+          {/* Tier 1 Market Bifurcation Switcher */}
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-950/90 p-1">
+            {marketTabs.map((m) => {
+              const active = activeMarket === m.id;
+              return (
+                <button
+                  key={m.id}
+                  onClick={() => handleMarketSelect(m.id)}
+                  className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                    active
+                      ? "bg-slate-800 text-white ring-1 ring-cyan-500/50 shadow-sm"
+                      : "text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                  }`}
+                >
+                  {m.id === "all" && <Globe className="h-3.5 w-3.5 text-cyan-400" />}
+                  {m.dot && (
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        m.dot === "live" ? "animate-pulse bg-emerald-400" : "bg-amber-400/80"
+                      }`}
+                      title={m.dot === "live" ? "Market Open / 24x7 Live" : "Exchange Closed (Last Close)"}
+                    />
+                  )}
+                  <span>{m.label}</span>
+                  <span className="rounded bg-slate-900/90 px-1.5 py-0.5 font-mono-num text-[9px] text-slate-400">
+                    {m.sub}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
 
           <div className="flex items-center gap-2">
             <button
               onClick={() => setLivePaused(!livePaused)}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:border-cyan-500/50 hover:text-white"
-              title={livePaused ? "Resume live ticker stream" : "Pause live ticker stream"}
             >
               {livePaused ? <Play className="h-3.5 w-3.5 text-emerald-400" /> : <Pause className="h-3.5 w-3.5 text-amber-300" />}
               {livePaused ? "Resume" : "Live"}
@@ -347,9 +419,39 @@ export function App() {
           </div>
         </div>
 
+        {/* Tier 2: Trading Type & Workflow Navigation */}
+        <div className="border-t border-slate-800/70 bg-slate-950/60">
+          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-4 py-2">
+            <div className="flex flex-wrap items-center gap-3">
+              {navGroups.map((grp, gIdx) => (
+                <div key={grp.group} className="flex flex-wrap items-center gap-1">
+                  {gIdx > 0 && <span className="mr-2 hidden h-5 w-px bg-slate-800 lg:inline-block" />}
+                  <span className="mr-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    {grp.group}:
+                  </span>
+                  {grp.items.map((n) => (
+                    <button
+                      key={n.id}
+                      onClick={() => setTab(n.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                        tab === n.id
+                          ? "bg-gradient-to-r from-cyan-400 to-teal-400 text-slate-950 shadow-sm shadow-cyan-500/25"
+                          : "text-slate-300 hover:bg-slate-800/80 hover:text-white"
+                      }`}
+                    >
+                      {n.icon}
+                      {n.label}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
         {/* Live Scrolling Market Ticker Tape */}
         {tapeItems.length > 0 && (
-          <div className="overflow-hidden border-t border-slate-800/70 bg-slate-950/70 py-1.5">
+          <div className="overflow-hidden border-t border-slate-800/60 bg-[#04070f] py-1.5">
             <div className="ticker-track">
               {[...tapeItems, ...tapeItems].map((item, idx) => {
                 const pos = item.change_pct >= 0;
@@ -361,6 +463,9 @@ export function App() {
                     onClick={() => openAsset(item.symbol, item.market)}
                     className="mx-3 inline-flex items-center gap-2 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-slate-800/70"
                   >
+                    <span className="rounded bg-slate-800/90 px-1 py-0.5 text-[9px] uppercase text-slate-400">
+                      {item.market}
+                    </span>
                     <span className="font-bold text-slate-200">{item.display}</span>
                     <span className={`px-1 font-mono-num text-white ${flashCls}`}>
                       {formatPrice(item.price, item.currency)}
@@ -401,11 +506,15 @@ export function App() {
         {tab === "overview" && (
           <OverviewView
             data={overview}
+            allItems={screenerItems}
+            activeMarket={activeMarket}
             loading={loading}
             flashMap={flashMap}
             sessions={sessions}
+            onSelectMarket={handleMarketSelect}
             onSelectAsset={openAsset}
             onOpenOptions={openOptions}
+            onNavigateTab={setTab}
           />
         )}
 
@@ -414,8 +523,8 @@ export function App() {
             items={screenerItems}
             loading={loading}
             flashMap={flashMap}
-            marketFilter={marketFilter}
-            onMarketFilterChange={setMarketFilter}
+            marketFilter={activeMarket}
+            onMarketFilterChange={handleMarketSelect}
             onSelectAsset={openAsset}
             onOpenOptions={openOptions}
           />
@@ -442,6 +551,7 @@ export function App() {
         {tab === "fno" && (
           <FnoView
             data={fnoData}
+            activeMarket={activeMarket}
             loading={loading}
             onSelectAsset={openAsset}
             onOpenOptions={openOptions}

@@ -98,7 +98,7 @@ export function ScreenerView({
           <thead>
             <tr className="border-b border-slate-800 bg-slate-950/70 text-[11px] uppercase tracking-wider text-slate-400">
               <th className="px-4 py-3">Asset</th>
-              <th className="px-3 py-3">Market</th>
+              <th className="px-3 py-3">Market / Trading Type</th>
               <th className="px-3 py-3 text-right">Price</th>
               <th className="px-3 py-3 text-right">
                 <button onClick={() => toggleSort("change_pct")} className="inline-flex items-center gap-1 hover:text-white">
@@ -148,9 +148,14 @@ export function ScreenerView({
                       <div className="text-[11px] text-slate-400">{row.name}</div>
                     </td>
                     <td className="px-3 py-3">
-                      <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-300">
-                        {row.market}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-200">
+                          {row.market === "india" ? "INDIA NSE" : row.market === "us" ? "US" : "CRYPTO"}
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          {row.market === "india" ? "Cash · F&O" : row.market === "us" ? "Eq · Opt" : "Spot · Perp"}
+                        </span>
+                      </div>
                     </td>
                     <td className="px-3 py-3 text-right font-mono-num font-semibold text-slate-100">
                       <span

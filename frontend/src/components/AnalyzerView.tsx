@@ -42,16 +42,34 @@ const NSE_LOT_SIZES: Record<string, number> = {
   BAJFINANCE: 125,
 };
 
-const QUICK_SYMBOLS: { symbol: string; market: MarketType; label: string }[] = [
-  { symbol: "BTCUSDT", market: "crypto", label: "BTC" },
-  { symbol: "ETHUSDT", market: "crypto", label: "ETH" },
-  { symbol: "SOLUSDT", market: "crypto", label: "SOL" },
-  { symbol: "NIFTY", market: "india", label: "NIFTY" },
-  { symbol: "BANKNIFTY", market: "india", label: "BANKNIFTY" },
-  { symbol: "RELIANCE", market: "india", label: "RELIANCE" },
-  { symbol: "SPY", market: "us", label: "SPY" },
-  { symbol: "NVDA", market: "us", label: "NVDA" },
-  { symbol: "TSLA", market: "us", label: "TSLA" },
+const QUICK_GROUPS: { market: MarketType; label: string; items: { symbol: string; label: string }[] }[] = [
+  {
+    market: "india",
+    label: "India",
+    items: [
+      { symbol: "NIFTY", label: "NIFTY" },
+      { symbol: "BANKNIFTY", label: "BANKNIFTY" },
+      { symbol: "RELIANCE", label: "RELIANCE" },
+    ],
+  },
+  {
+    market: "us",
+    label: "US",
+    items: [
+      { symbol: "SPY", label: "SPY" },
+      { symbol: "NVDA", label: "NVDA" },
+      { symbol: "TSLA", label: "TSLA" },
+    ],
+  },
+  {
+    market: "crypto",
+    label: "Crypto",
+    items: [
+      { symbol: "BTCUSDT", label: "BTC" },
+      { symbol: "ETHUSDT", label: "ETH" },
+      { symbol: "SOLUSDT", label: "SOL" },
+    ],
+  },
 ];
 
 export function AnalyzerView({
@@ -108,19 +126,24 @@ export function AnalyzerView({
     <div className="space-y-5">
       {/* Top Bar */}
       <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {QUICK_SYMBOLS.map((q) => (
-            <button
-              key={q.symbol}
-              onClick={() => onChangeTarget(q.symbol, q.market)}
-              className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                symbol === q.symbol
-                  ? "bg-cyan-500 text-slate-950"
-                  : "bg-slate-800/80 text-slate-300 hover:bg-slate-800"
-              }`}
-            >
-              {q.label}
-            </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {QUICK_GROUPS.map((grp) => (
+            <div key={grp.market} className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-800/80 bg-slate-950/60 px-2 py-1">
+              <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">{grp.label}:</span>
+              {grp.items.map((q) => (
+                <button
+                  key={q.symbol}
+                  onClick={() => onChangeTarget(q.symbol, grp.market)}
+                  className={`rounded-md px-2 py-0.5 text-xs font-semibold transition ${
+                    symbol === q.symbol
+                      ? "bg-cyan-500 text-slate-950"
+                      : "text-slate-300 hover:bg-slate-800"
+                  }`}
+                >
+                  {q.label}
+                </button>
+              ))}
+            </div>
           ))}
         </div>
 

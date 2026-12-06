@@ -27,18 +27,36 @@ interface Props {
   onChangeTarget: (symbol: string, market: MarketType) => void;
 }
 
-const OPTION_PRESETS: { symbol: string; market: MarketType; label: string }[] = [
-  { symbol: "NIFTY", market: "india", label: "NIFTY" },
-  { symbol: "BANKNIFTY", market: "india", label: "BANKNIFTY" },
-  { symbol: "RELIANCE", market: "india", label: "RELIANCE" },
-  { symbol: "HDFCBANK", market: "india", label: "HDFCBANK" },
-  { symbol: "SPY", market: "us", label: "SPY" },
-  { symbol: "QQQ", market: "us", label: "QQQ" },
-  { symbol: "NVDA", market: "us", label: "NVDA" },
-  { symbol: "TSLA", market: "us", label: "TSLA" },
-  { symbol: "AAPL", market: "us", label: "AAPL" },
-  { symbol: "BTCUSDT", market: "crypto", label: "BTC" },
-  { symbol: "ETHUSDT", market: "crypto", label: "ETH" },
+const OPTION_GROUPS: { market: MarketType; label: string; items: { symbol: string; label: string }[] }[] = [
+  {
+    market: "india",
+    label: "India NSE F&O",
+    items: [
+      { symbol: "NIFTY", label: "NIFTY" },
+      { symbol: "BANKNIFTY", label: "BANKNIFTY" },
+      { symbol: "RELIANCE", label: "RELIANCE" },
+      { symbol: "HDFCBANK", label: "HDFCBANK" },
+    ],
+  },
+  {
+    market: "us",
+    label: "US Options",
+    items: [
+      { symbol: "SPY", label: "SPY" },
+      { symbol: "QQQ", label: "QQQ" },
+      { symbol: "NVDA", label: "NVDA" },
+      { symbol: "TSLA", label: "TSLA" },
+      { symbol: "AAPL", label: "AAPL" },
+    ],
+  },
+  {
+    market: "crypto",
+    label: "Crypto Options",
+    items: [
+      { symbol: "BTCUSDT", label: "BTC" },
+      { symbol: "ETHUSDT", label: "ETH" },
+    ],
+  },
 ];
 
 export function OptionChainView({ symbol, market, liveTick, flash, sessions, onChangeTarget }: Props) {
@@ -141,19 +159,24 @@ export function OptionChainView({ symbol, market, liveTick, flash, sessions, onC
     <div className="space-y-5">
       {/* Selector Bar */}
       <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {OPTION_PRESETS.map((p) => (
-            <button
-              key={p.symbol}
-              onClick={() => onChangeTarget(p.symbol, p.market)}
-              className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                symbol === p.symbol
-                  ? "bg-cyan-500 text-slate-950"
-                  : "bg-slate-800/80 text-slate-300 hover:bg-slate-800"
-              }`}
-            >
-              {p.label}
-            </button>
+        <div className="flex flex-wrap items-center gap-3">
+          {OPTION_GROUPS.map((grp) => (
+            <div key={grp.market} className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-800/80 bg-slate-950/60 px-2 py-1">
+              <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">{grp.label}:</span>
+              {grp.items.map((p) => (
+                <button
+                  key={p.symbol}
+                  onClick={() => onChangeTarget(p.symbol, grp.market)}
+                  className={`rounded-md px-2 py-0.5 text-xs font-semibold transition ${
+                    symbol === p.symbol
+                      ? "bg-cyan-500 text-slate-950"
+                      : "text-slate-300 hover:bg-slate-800"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
           ))}
         </div>
 

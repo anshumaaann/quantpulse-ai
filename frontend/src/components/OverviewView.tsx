@@ -1,16 +1,48 @@
-import { Activity, ArrowUpRight, BarChart3, Cpu, Flame, Layers, Radio, TrendingDown, TrendingUp } from "lucide-react";
+import { Activity, ArrowRight, ArrowUpRight, BarChart3, Cpu, Flame, Layers, Radio, TrendingDown, TrendingUp } from "lucide-react";
+import type { TabId } from "../App";
 import { formatPrice, signalStyle } from "../api";
 import type { MarketSessions, MarketType, OverviewResponse, ScreenerItem } from "../types";
 import { AiScoreRing } from "./AiScoreRing";
 
 interface Props {
   data: OverviewResponse | null;
+  allItems: ScreenerItem[];
+  activeMarket: "all" | MarketType;
   loading: boolean;
   flashMap: Record<string, "up" | "down">;
   sessions: MarketSessions | null;
+  onSelectMarket: (m: "all" | MarketType) => void;
   onSelectAsset: (symbol: string, market: MarketType) => void;
   onOpenOptions: (symbol: string, market: MarketType) => void;
+  onNavigateTab: (tab: TabId) => void;
 }
+
+const MARKET_CARD_META: Record<
+  MarketType,
+  { title: string; subtitle: string; badge: string; accent: string; defaultSym: string }
+> = {
+  india: {
+    title: "India NSE & F&O",
+    subtitle: "NIFTY · BANKNIFTY · F&O Equities · INR ₹",
+    badge: "NSE Cash + F&O",
+    accent: "border-cyan-500/35 from-cyan-950/30 to-slate-900/70",
+    defaultSym: "NIFTY",
+  },
+  us: {
+    title: "US Equities & Options",
+    subtitle: "SPY · QQQ · Tech Leaders · USD $",
+    badge: "NYSE / NASDAQ",
+    accent: "border-emerald-500/35 from-emerald-950/30 to-slate-900/70",
+    defaultSym: "SPY",
+  },
+  crypto: {
+    title: "Crypto Spot, Perps & Options",
+    subtitle: "BTC · ETH · SOL · Altcoins · USD $",
+    badge: "24/7 LIVE",
+    accent: "border-amber-500/35 from-amber-950/30 to-slate-900/70",
+    defaultSym: "BTCUSDT",
+  },
+};
 
 function PickCard({
   item,
@@ -25,13 +57,18 @@ function PickCard({
 }) {
   const pos = item.change_pct >= 0;
   const flashCls = flash === "up" ? "flash-up" : flash === "down" ? "flash-down" : "";
+  const tradingTypeLabel =
+    item.market === "crypto" ? "SPOT · PERP" : item.market === "india" ? "NSE · F&O" : "EQUITY · OPT";
 
   return (
     <div className="group relative overflow-hidden rounded-2xl border border-slate-800/90 bg-slate-900/55 p-4 backdrop-blur-md transition duration-200 hover:-translate-y-0.5 hover:border-cyan-500/45 hover:bg-slate-900/80 hover:shadow-lg hover:shadow-cyan-500/5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-bold tracking-tight text-white">{item.display}</span>
+            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-slate-400">
+              {tradingTypeLabel}
+            </span>
             <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${signalStyle(item.signal)}`}>
               {item.signal}
             </span>
@@ -84,21 +121,32 @@ function PickCard({
           className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500/20 to-teal-500/15 px-2.5 py-1.5 text-xs font-semibold text-cyan-300 ring-1 ring-inset ring-cyan-500/30 transition hover:from-cyan-500/30 hover:to-teal-500/25"
         >
           <BarChart3 className="h-3.5 w-3.5" />
-          Deep Chart
+          Chart & Setup
         </button>
         <button
           onClick={onOptions}
           className="flex items-center justify-center gap-1 rounded-xl border border-slate-700/80 bg-slate-950/60 px-3 py-1.5 text-xs font-semibold text-slate-300 transition hover:border-cyan-500/40 hover:text-white"
         >
           <Layers className="h-3.5 w-3.5" />
-          Chain
+          Option Chain
         </button>
       </div>
     </div>
   );
 }
 
-export function OverviewView({ data, loading, flashMap, sessions, onSelectAsset, onOpenOptions }: Props) {
+export function OverviewView({
+  data,
+  allItems,
+  activeMarket,
+  loading,
+  flashMap,
+  sessions,
+  onSelectMarket,
+  onSelectAsset,
+  onOpenOptions,
+  onNavigateTab,
+}: Props) {
   if (loading && !data) {
     return (
       <div className="grid gap-4 md:grid-cols-3">
@@ -112,6 +160,17 @@ export function OverviewView({ data, loading, flashMap, sessions, onSelectAsset,
 
   const { regime, benchmarks, top_picks } = data;
 
+  const scopedItems = activeMarket === "all" ? allItems : allItems.filter((x) => x.market === activeMarket);
+  const scopedAvg =
+    scopedItems.length > 0
+      ? Number((scopedItems.reduce((s, x) => s + x.ai_score, 0) / scopedItems.length).toFixed(1))
+      : regime.breadth_score;
+  const scopedBull = scopedItems.filter((x) => x.signal.includes("BUY")).length;
+  const scopedBear = scopedItems.filter((x) => x.signal.includes("SELL")).length;
+
+  const visibleBenchmarks =
+    activeMarket === "all" ? benchmarks : benchmarks.filter((b) => b.market === activeMarket);
+
   return (
     <div className="space-y-6">
       {/* Hero Market Regime Banner */}
@@ -120,51 +179,145 @@ export function OverviewView({ data, loading, flashMap, sessions, onSelectAsset,
           <div>
             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-cyan-400">
               <Cpu className="h-4 w-4" />
-              QuantPulse Multi-Market AI Engine
+              {activeMarket === "all" ? "Global Multi-Market AI Engine" : `${MARKET_CARD_META[activeMarket].title} Desk`}
               {sessions && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-300">
                   <Radio className="h-3 w-3 animate-pulse" />
-                  Crypto 24/7 Streaming · {sessions.india.is_open ? "NSE Live" : "NSE Closed"} ·{" "}
+                  Crypto 24/7 · {sessions.india.is_open ? "NSE Live" : "NSE Closed"} ·{" "}
                   {sessions.us.is_open ? "US Live" : "US Closed"}
                 </span>
               )}
             </div>
             <h2 className="mt-1.5 text-2xl font-extrabold tracking-tight text-white">
-              Global Regime:{" "}
+              {activeMarket === "all" ? "Global Regime: " : "Market Regime: "}
               <span className="bg-gradient-to-r from-cyan-300 to-emerald-300 bg-clip-text text-transparent">
-                {regime.label}
+                {scopedAvg >= 58 ? "Risk-On Bullish" : scopedAvg <= 42 ? "Risk-Off Bearish" : regime.label}
               </span>
             </h2>
             <p className="mt-1 text-xs text-slate-400">
-              Real-time Binance ticks + Live NSE v3 & Deribit & Yahoo Option Chains · {regime.total_tracked} tracked assets
+              {activeMarket === "all"
+                ? "Select a Market Desk above or explore Spot, Futures/Perps, and Option Chains below."
+                : `Focused on ${MARKET_CARD_META[activeMarket].subtitle} — tracking ${scopedItems.length} instruments.`}
             </p>
           </div>
 
           <div className="grid grid-cols-3 gap-3 text-center">
-            <div className="rounded-xl border border-slate-800 bg-slate-950/80 px-4 py-2.5 backdrop-blur">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/80 px-4 py-2.5">
               <div className="text-[11px] text-slate-400">AI Breadth</div>
-              <div className="font-mono-num text-xl font-bold text-cyan-300">{regime.breadth_score}</div>
+              <div className="font-mono-num text-xl font-bold text-cyan-300">{scopedAvg}</div>
             </div>
-            <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/30 px-4 py-2.5 backdrop-blur">
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/30 px-4 py-2.5">
               <div className="text-[11px] text-emerald-300/80">Bullish</div>
-              <div className="font-mono-num text-xl font-bold text-emerald-400">{regime.bullish_count}</div>
+              <div className="font-mono-num text-xl font-bold text-emerald-400">{scopedBull}</div>
             </div>
-            <div className="rounded-xl border border-rose-500/25 bg-rose-950/30 px-4 py-2.5 backdrop-blur">
+            <div className="rounded-xl border border-rose-500/25 bg-rose-950/30 px-4 py-2.5">
               <div className="text-[11px] text-rose-300/80">Bearish</div>
-              <div className="font-mono-num text-xl font-bold text-rose-400">{regime.bearish_count}</div>
+              <div className="font-mono-num text-xl font-bold text-rose-400">{scopedBear}</div>
             </div>
           </div>
         </div>
       </div>
 
+      {/* Market & Trading-Type Hub Cards (shown on All Markets view) */}
+      {activeMarket === "all" ? (
+        <div className="grid gap-4 md:grid-cols-3">
+          {(["india", "us", "crypto"] as const).map((mkt) => {
+            const meta = MARKET_CARD_META[mkt];
+            const sess = sessions?.[mkt];
+            const mItems = allItems.filter((x) => x.market === mkt);
+            const avg = mItems.length ? (mItems.reduce((a, b) => a + b.ai_score, 0) / mItems.length).toFixed(1) : "—";
+            return (
+              <div key={mkt} className={`rounded-2xl border bg-gradient-to-br p-4 ${meta.accent}`}>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-bold text-white">{meta.title}</div>
+                    <div className="mt-0.5 text-[11px] text-slate-400">{meta.subtitle}</div>
+                  </div>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      sess?.is_open ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/15 text-amber-300"
+                    }`}
+                  >
+                    {sess?.label || meta.badge}
+                  </span>
+                </div>
+
+                <div className="mt-3 flex items-center justify-between text-xs font-mono-num text-slate-300">
+                  <span>{mItems.length} Instruments</span>
+                  <span className="text-cyan-300">Avg AI {avg}</span>
+                </div>
+
+                <div className="mt-3 grid grid-cols-3 gap-1.5 text-[11px]">
+                  <button
+                    onClick={() => {
+                      onSelectMarket(mkt);
+                      onNavigateTab("screener");
+                    }}
+                    className="rounded-lg bg-slate-950/75 px-2 py-1.5 font-semibold text-slate-200 hover:text-cyan-300"
+                  >
+                    Spot Screener
+                  </button>
+                  <button
+                    onClick={() => {
+                      onSelectMarket(mkt);
+                      onNavigateTab("fno");
+                    }}
+                    className="rounded-lg bg-slate-950/75 px-2 py-1.5 font-semibold text-slate-200 hover:text-cyan-300"
+                  >
+                    {mkt === "crypto" ? "Perps & Whale" : mkt === "india" ? "F&O Matrix" : "Derivatives"}
+                  </button>
+                  <button
+                    onClick={() => {
+                      onSelectMarket(mkt);
+                      onOpenOptions(meta.defaultSym, mkt);
+                    }}
+                    className="rounded-lg bg-slate-950/75 px-2 py-1.5 font-semibold text-cyan-300 hover:bg-slate-900"
+                  >
+                    Option Chain
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        /* Quick Trading-Type Switcher when inside a focused single market */
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/60 p-3.5">
+          <div className="text-xs font-semibold text-slate-300">
+            Jump to <span className="text-cyan-300">{MARKET_CARD_META[activeMarket].title}</span> Trading Types:
+          </div>
+          <div className="flex flex-wrap gap-2 text-xs">
+            <button
+              onClick={() => onNavigateTab("screener")}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 font-semibold text-slate-200 hover:text-cyan-300"
+            >
+              Spot Screener <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={() => onNavigateTab("fno")}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 font-semibold text-slate-200 hover:text-cyan-300"
+            >
+              {activeMarket === "crypto" ? "Crypto Perpetuals" : activeMarket === "india" ? "India F&O & Sectors" : "US Derivatives"}{" "}
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={() => onOpenOptions(MARKET_CARD_META[activeMarket].defaultSym, activeMarket)}
+              className="inline-flex items-center gap-1 rounded-lg bg-cyan-500/20 px-3 py-1.5 font-semibold text-cyan-300 ring-1 ring-cyan-500/35"
+            >
+              Option Chain Lab <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Benchmarks Strip */}
       <div>
         <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
           <Activity className="h-3.5 w-3.5 text-cyan-400" />
-          Global Benchmarks
+          {activeMarket === "all" ? "Global Benchmarks" : `${MARKET_CARD_META[activeMarket].title} Benchmarks`}
         </div>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          {benchmarks.map((b) => {
+          {visibleBenchmarks.map((b) => {
             const pos = b.change_pct >= 0;
             const flash = flashMap[b.symbol];
             const flashCls = flash === "up" ? "flash-up" : flash === "down" ? "flash-down" : "";
@@ -198,67 +351,89 @@ export function OverviewView({ data, loading, flashMap, sessions, onSelectAsset,
         </div>
       </div>
 
-      {/* Top AI Picks across 3 markets */}
-      <div className="grid gap-6 lg:grid-cols-3">
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="flex items-center gap-2 text-sm font-bold text-amber-300">
-              <Flame className="h-4 w-4" />
-              Best Crypto AI Picks
-            </h3>
-            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-              LIVE 24/7
-            </span>
+      {/* Top AI Picks — All 3 markets OR focused single-market grid */}
+      {activeMarket === "all" ? (
+        <div className="grid gap-6 lg:grid-cols-3">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <h3 className="flex items-center gap-2 text-sm font-bold text-cyan-300">
+                <ArrowUpRight className="h-4 w-4" />
+                India NSE & F&O Picks
+              </h3>
+              <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300">INR ₹</span>
+            </div>
+            {top_picks.india.map((item) => (
+              <PickCard
+                key={item.symbol}
+                item={item}
+                flash={flashMap[item.symbol]}
+                onSelect={() => onSelectAsset(item.symbol, item.market)}
+                onOptions={() => onOpenOptions(item.symbol, item.market)}
+              />
+            ))}
           </div>
-          {top_picks.crypto.map((item) => (
-            <PickCard
-              key={item.symbol}
-              item={item}
-              flash={flashMap[item.symbol]}
-              onSelect={() => onSelectAsset(item.symbol, item.market)}
-              onOptions={() => onOpenOptions(item.symbol, item.market)}
-            />
-          ))}
-        </div>
 
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="flex items-center gap-2 text-sm font-bold text-cyan-300">
-              <ArrowUpRight className="h-4 w-4" />
-              Best India NSE & F&O
-            </h3>
-            <span className="text-[11px] text-slate-500">NIFTY / F&O</span>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <h3 className="flex items-center gap-2 text-sm font-bold text-emerald-300">
+                <TrendingUp className="h-4 w-4" />
+                US Equities & Options Picks
+              </h3>
+              <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300">USD $</span>
+            </div>
+            {top_picks.us.map((item) => (
+              <PickCard
+                key={item.symbol}
+                item={item}
+                flash={flashMap[item.symbol]}
+                onSelect={() => onSelectAsset(item.symbol, item.market)}
+                onOptions={() => onOpenOptions(item.symbol, item.market)}
+              />
+            ))}
           </div>
-          {top_picks.india.map((item) => (
-            <PickCard
-              key={item.symbol}
-              item={item}
-              flash={flashMap[item.symbol]}
-              onSelect={() => onSelectAsset(item.symbol, item.market)}
-              onOptions={() => onOpenOptions(item.symbol, item.market)}
-            />
-          ))}
-        </div>
 
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="flex items-center gap-2 text-sm font-bold text-emerald-300">
-              <TrendingUp className="h-4 w-4" />
-              Best US Equities & ETFs
-            </h3>
-            <span className="text-[11px] text-slate-500">NASDAQ / NYSE</span>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <h3 className="flex items-center gap-2 text-sm font-bold text-amber-300">
+                <Flame className="h-4 w-4" />
+                Crypto Spot & Perps Picks
+              </h3>
+              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                LIVE 24/7
+              </span>
+            </div>
+            {top_picks.crypto.map((item) => (
+              <PickCard
+                key={item.symbol}
+                item={item}
+                flash={flashMap[item.symbol]}
+                onSelect={() => onSelectAsset(item.symbol, item.market)}
+                onOptions={() => onOpenOptions(item.symbol, item.market)}
+              />
+            ))}
           </div>
-          {top_picks.us.map((item) => (
-            <PickCard
-              key={item.symbol}
-              item={item}
-              flash={flashMap[item.symbol]}
-              onSelect={() => onSelectAsset(item.symbol, item.market)}
-              onOptions={() => onOpenOptions(item.symbol, item.market)}
-            />
-          ))}
         </div>
-      </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+            <h3 className="text-sm font-bold text-white">
+              All Ranked {MARKET_CARD_META[activeMarket].title} Setups ({scopedItems.length})
+            </h3>
+            <span className="text-xs text-slate-400">Sorted by Multi-Factor AI Conviction</span>
+          </div>
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {scopedItems.map((item) => (
+              <PickCard
+                key={item.symbol}
+                item={item}
+                flash={flashMap[item.symbol]}
+                onSelect={() => onSelectAsset(item.symbol, item.market)}
+                onOptions={() => onOpenOptions(item.symbol, item.market)}
+              />
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
