@@ -6,12 +6,16 @@
 
 *100% Local Quantitative Scoring · Black-Scholes Greeks & Strategy Sandbox · Live WebSocket Streaming · Zero External LLM Keys*
 
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Open_Terminal-22D3EE?style=for-the-badge&logo=render&logoColor=black)](https://quantpulse-ai-i10q.onrender.com/)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![TailwindCSS](https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 [![Zero API Keys](https://img.shields.io/badge/External_LLM_Keys-None_Required-10B981?style=for-the-badge)]()
+
+<h3>🚀 Live Terminal: <a href="https://quantpulse-ai-i10q.onrender.com/">https://quantpulse-ai-i10q.onrender.com/</a></h3>
+<sub>API Swagger Docs: <a href="https://quantpulse-ai-i10q.onrender.com/docs">https://quantpulse-ai-i10q.onrender.com/docs</a></sub>
 
 </div>
 
