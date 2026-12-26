@@ -21,8 +21,10 @@ from app.services.market_data import (
     US_UNIVERSE,
     analyze_single_asset,
     fetch_live_crypto_ticks,
+    fetch_live_equity_ticks,
     get_bootstrap_payload,
     get_fno_overview,
+    get_index_movers,
     get_market_overview,
     get_market_sessions,
     get_option_chain_view,
@@ -118,6 +120,11 @@ async def options_chain(
     return await get_option_chain_view(symbol=symbol, market=market, expiry=expiry)
 
 
+@app.get("/api/movers/{index_symbol}")
+async def index_movers(index_symbol: str = "NIFTY") -> dict:
+    return await get_index_movers(index_symbol)
+
+
 @app.get("/api/backtest/{symbol}")
 async def backtest(
     symbol: str,
@@ -137,19 +144,22 @@ async def sessions() -> dict:
 
 @app.websocket("/ws/ticker")
 async def ws_ticker(websocket: WebSocket) -> None:
-    """Stream real-time crypto prices every 1.5s plus live market session status."""
+    """Stream real-time crypto prices every 1.5s plus open equity ticks every ~9s."""
     await websocket.accept()
+    tick_cycle = 0
     try:
         while True:
-            ticks = await fetch_live_crypto_ticks()
+            crypto_ticks = await fetch_live_crypto_ticks()
+            equity_ticks = await fetch_live_equity_ticks() if tick_cycle % 6 == 0 else []
             await websocket.send_json(
                 {
                     "type": "ticks",
                     "ts": datetime.now(timezone.utc).isoformat(),
                     "sessions": get_market_sessions(),
-                    "ticks": ticks,
+                    "ticks": crypto_ticks + equity_ticks,
                 }
             )
+            tick_cycle += 1
             await asyncio.sleep(1.5)
     except WebSocketDisconnect:
         return

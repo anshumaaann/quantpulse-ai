@@ -14,6 +14,7 @@ import {
   Play,
   Radio,
   RefreshCw,
+  Target,
 } from "lucide-react";
 import { api, formatPrice } from "./api";
 import { AiCopilotView } from "./components/AiCopilotView";
@@ -22,6 +23,7 @@ import { BacktestView } from "./components/BacktestView";
 import { DeskView } from "./components/DeskView";
 import { FnoView } from "./components/FnoView";
 import { OptionChainView } from "./components/OptionChainView";
+import { OptionDeskView } from "./components/OptionDeskView";
 import { OverviewView } from "./components/OverviewView";
 import { ScreenerView } from "./components/ScreenerView";
 import type {
@@ -35,7 +37,16 @@ import type {
   ScreenerItem,
 } from "./types";
 
-export type TabId = "overview" | "screener" | "analyzer" | "fno" | "options" | "backtest" | "desk" | "copilot";
+export type TabId =
+  | "overview"
+  | "screener"
+  | "analyzer"
+  | "fno"
+  | "optiondesk"
+  | "options"
+  | "backtest"
+  | "desk"
+  | "copilot";
 
 function loadJson<T>(key: string, fallback: T): T {
   try {
@@ -289,8 +300,9 @@ export function App() {
     {
       group: "Derivatives (F&O / Options)",
       items: [
-        { id: "fno", label: "Futures & Perps", icon: <Activity className="h-3.5 w-3.5" /> },
+        { id: "optiondesk", label: "Pullers & Draggers", icon: <Target className="h-3.5 w-3.5" /> },
         { id: "options", label: "Option Chain Lab", icon: <Layers className="h-3.5 w-3.5" /> },
+        { id: "fno", label: "Futures & Perps", icon: <Activity className="h-3.5 w-3.5" /> },
       ],
     },
     {
@@ -553,6 +565,15 @@ export function App() {
             data={fnoData}
             activeMarket={activeMarket}
             loading={loading}
+            onSelectAsset={openAsset}
+            onOpenOptions={openOptions}
+          />
+        )}
+
+        {tab === "optiondesk" && (
+          <OptionDeskView
+            activeMarket={activeMarket}
+            sessions={sessions}
             onSelectAsset={openAsset}
             onOpenOptions={openOptions}
           />

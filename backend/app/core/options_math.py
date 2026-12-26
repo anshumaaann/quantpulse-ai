@@ -166,6 +166,7 @@ def analyze_option_chain(
     risk_free_rate: float = 0.065,
     ai_trend_bias: str = "NEUTRAL",
     iv_rank: float = 48.0,
+    full_chain_rows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Enrich an option chain with Greeks, PCR, Max Pain, OI Walls, GEX, and AI Strategy."""
     t_years = max(dte_days / 365.0, 1 / 365.0)
@@ -249,12 +250,19 @@ def analyze_option_chain(
     if atm_row is not None:
         atm_row["is_atm"] = True
 
-    pcr_oi = round(total_put_oi / total_call_oi, 2) if total_call_oi > 0 else 1.0
-    pcr_vol = round(total_put_vol / total_call_vol, 2) if total_call_vol > 0 else 1.0
-    max_pain = compute_max_pain(enriched)
+    # Compute PCR, Max Pain & OI Walls across full chain when available (not truncated 21-strike slice)
+    macro_rows = full_chain_rows if full_chain_rows else enriched
+    macro_call_oi = sum(float(r.get("call_oi") or 0) for r in macro_rows)
+    macro_put_oi = sum(float(r.get("put_oi") or 0) for r in macro_rows)
+    macro_call_vol = sum(float(r.get("call_volume") or 0) for r in macro_rows)
+    macro_put_vol = sum(float(r.get("put_volume") or 0) for r in macro_rows)
 
-    call_wall = max(enriched, key=lambda r: r["call_oi"])["strike"] if enriched else spot
-    put_wall = max(enriched, key=lambda r: r["put_oi"])["strike"] if enriched else spot
+    pcr_oi = round(macro_put_oi / macro_call_oi, 2) if macro_call_oi > 0 else 1.0
+    pcr_vol = round(macro_put_vol / macro_call_vol, 2) if macro_call_vol > 0 else 1.0
+    max_pain = compute_max_pain(macro_rows)
+
+    call_wall = max(macro_rows, key=lambda r: float(r.get("call_oi") or 0))["strike"] if macro_rows else spot
+    put_wall = max(macro_rows, key=lambda r: float(r.get("put_oi") or 0))["strike"] if macro_rows else spot
 
     atm_straddle = round((atm_row["call_ltp"] + atm_row["put_ltp"]) if atm_row else spot * 0.02, 2)
     expected_move_pts = round(atm_straddle * 0.85, 2)
@@ -339,8 +347,8 @@ def analyze_option_chain(
             "put_wall_support": put_wall,
             "expected_move_pts": expected_move_pts,
             "expected_move_pct": expected_move_pct,
-            "total_call_oi": int(total_call_oi),
-            "total_put_oi": int(total_put_oi),
+            "total_call_oi": int(macro_call_oi),
+            "total_put_oi": int(macro_put_oi),
             "dte_days": round(dte_days, 1),
         },
         "chain": enriched,

@@ -315,3 +315,57 @@ export interface PriceAlert {
   triggered: boolean;
   created_at: string;
 }
+
+export interface IndexConstituentMover {
+  symbol: string;
+  name: string;
+  market: MarketType;
+  weight_pct: number;
+  price: number;
+  prev_close: number;
+  change_pct: number;
+  rvol: number;
+  pts_impact: number;
+}
+
+export interface IndexMoversResponse {
+  symbol: string;
+  name: string;
+  market: MarketType;
+  currency: "USD" | "INR";
+  lot_size: number;
+  updated_at: string;
+  spot: number;
+  data_source: string;
+  summary: {
+    net_pull_pts: number;
+    net_drag_pts: number;
+    net_impact_pts: number;
+    advancers: number;
+    decliners: number;
+    breadth_pct: number;
+    divergent: boolean;
+  };
+  pullers: IndexConstituentMover[];
+  draggers: IndexConstituentMover[];
+  all_constituents: IndexConstituentMover[];
+  option_metrics: OptionChainResponse["metrics"];
+  option_trade_signal: {
+    verdict: string;
+    bias: "BULLISH" | "BEARISH" | "NEUTRAL";
+    reasons: string[];
+    suggested_trade: {
+      instrument?: string;
+      action?: string;
+      strike?: number;
+      option_type?: string;
+      entry_premium?: number;
+      stop_loss_premium?: number;
+      target_premium?: number;
+      delta?: number;
+      theta?: number;
+      lot_size?: number;
+      capital_per_lot?: number;
+    };
+  };
+}

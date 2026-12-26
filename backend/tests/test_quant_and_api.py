@@ -147,3 +147,11 @@ def test_backtester_and_option_pro_metrics() -> None:
     assert "gamma_flip" in oc["metrics"]
     assert "atm_straddle" in oc["metrics"]
     assert len(oc["uoa_alerts"]) >= 2
+
+    # Full-chain PCR overrides narrow window PCR accurately
+    full_rows = strikes + [
+        {"strike": 23800.0, "call_oi": 1000, "put_oi": 180000, "call_volume": 500, "put_volume": 20000}
+    ]
+    oc_full = analyze_option_chain("NIFTY", 24500.0, strikes, dte_days=6.0, full_chain_rows=full_rows)
+    assert oc_full["metrics"]["total_put_oi"] == oc["metrics"]["total_put_oi"] + 180000
+    assert oc_full["metrics"]["pcr_oi"] > oc["metrics"]["pcr_oi"]

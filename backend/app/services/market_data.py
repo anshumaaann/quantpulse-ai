@@ -330,7 +330,7 @@ async def _fetch_binance_perp_metrics() -> dict[str, dict[str, Any]]:
 
 async def _fetch_yahoo_ohlcv(yahoo_symbol: str, range_str: str = "6mo", interval: str = "1d") -> tuple[list[dict[str, Any]], str]:
     cache_key = f"yahoo_ohlcv:{yahoo_symbol}:{range_str}:{interval}"
-    cached = _cache_get(cache_key, 300)
+    cached = _cache_get(cache_key, 45)
     if cached is not None:
         return cached
 
@@ -343,6 +343,7 @@ async def _fetch_yahoo_ohlcv(yahoo_symbol: str, range_str: str = "6mo", interval
             res = data.get("chart", {}).get("result", [])
             if res:
                 item = res[0]
+                meta = item.get("meta", {})
                 timestamps = item.get("timestamp", [])
                 quote = item.get("indicators", {}).get("quote", [{}])[0]
                 opens = quote.get("open", [])
@@ -367,6 +368,12 @@ async def _fetch_yahoo_ohlcv(yahoo_symbol: str, range_str: str = "6mo", interval
                             "volume": float(vols[i] if i < len(vols) and vols[i] is not None else 0.0),
                         }
                     )
+                reg_px = meta.get("regularMarketPrice")
+                if bars and reg_px is not None and float(reg_px) > 0:
+                    reg_f = float(reg_px)
+                    bars[-1]["close"] = reg_f
+                    bars[-1]["high"] = max(bars[-1]["high"], reg_f)
+                    bars[-1]["low"] = min(bars[-1]["low"], reg_f)
                 if len(bars) >= 15:
                     return _cache_set(cache_key, (bars, "live"))
     except Exception:
@@ -456,6 +463,25 @@ async def analyze_single_asset(symbol: str, market: str | None = None, timeframe
 
     ind = compute_indicators(ohlcv)
     snap = ind["snapshot"]
+
+    # Synchronize spot price & 24h change with live ticker feeds so every screen matches real exchange quotes
+    if mkt == "crypto":
+        ticks_cached = _cache_get("live_crypto_ticks_5s", 5)
+        if ticks_cached is None:
+            ticks_cached = await _single_flight("sf:crypto_ticks_5s", fetch_live_crypto_ticks)
+            if ticks_cached:
+                _cache_set("live_crypto_ticks_5s", ticks_cached)
+        live_t = next((t for t in (ticks_cached or []) if t["symbol"] == meta["symbol"]), None)
+        if live_t and live_t.get("price", 0) > 0:
+            snap["price"] = round(float(live_t["price"]), 4)
+            snap["change_pct"] = round(float(live_t["change_pct"]), 2)
+    elif mkt == "india" and meta["symbol"] in ("NIFTY", "BANKNIFTY"):
+        nse_meta = await _fetch_nse_sectors_and_vix()
+        idx_key = "NIFTY 50" if meta["symbol"] == "NIFTY" else "NIFTY BANK"
+        idx_live = nse_meta.get("indices_map", {}).get(idx_key)
+        if idx_live and idx_live.get("last", 0) > 0:
+            snap["price"] = round(float(idx_live["last"]), 2)
+            snap["change_pct"] = round(float(idx_live["change_pct"]), 2)
 
     if mkt == "crypto":
         mp = derivs.get("mark_price")
@@ -675,9 +701,8 @@ async def get_fno_overview() -> dict[str, Any]:
 
 
 def _fetch_nse_sectors_and_vix_sync() -> dict[str, Any]:
-    """Fetch India VIX and major NSE sectoral indices."""
-    wanted = {
-        "INDIA VIX",
+    """Fetch India VIX, major NSE sectoral indices, and benchmark NIFTY/BANKNIFTY quotes."""
+    wanted_sectors = {
         "NIFTY BANK",
         "NIFTY IT",
         "NIFTY AUTO",
@@ -687,6 +712,7 @@ def _fetch_nse_sectors_and_vix_sync() -> dict[str, Any]:
         "NIFTY ENERGY",
         "NIFTY FIN SERVICE",
     }
+    wanted_all = wanted_sectors | {"INDIA VIX", "NIFTY 50"}
     try:
         s = _nse_session()
         headers = {"Referer": "https://www.nseindia.com/", "Accept": "application/json"}
@@ -694,24 +720,28 @@ def _fetch_nse_sectors_and_vix_sync() -> dict[str, Any]:
         if r.status_code == 200:
             india_vix = None
             sectors = []
+            indices_map: dict[str, dict[str, Any]] = {}
             for row in r.json().get("data", []):
                 name = row.get("index")
-                if name not in wanted:
+                if name not in wanted_all:
                     continue
                 item = {
                     "name": name,
                     "last": round(float(row.get("last") or 0), 2),
+                    "prev_close": round(float(row.get("previousClose") or row.get("last") or 0), 2),
+                    "change": round(float(row.get("variation") or 0), 2),
                     "change_pct": round(float(row.get("percentChange") or 0), 2),
                 }
+                indices_map[name] = item
                 if name == "INDIA VIX":
                     india_vix = item
-                else:
+                elif name in wanted_sectors:
                     sectors.append(item)
             sectors.sort(key=lambda x: x["change_pct"], reverse=True)
-            return {"india_vix": india_vix, "sectors": sectors}
+            return {"india_vix": india_vix, "sectors": sectors, "indices_map": indices_map}
     except Exception:
         pass
-    return {"india_vix": None, "sectors": []}
+    return {"india_vix": None, "sectors": [], "indices_map": {}}
 
 
 async def _fetch_nse_sectors_and_vix() -> dict[str, Any]:
@@ -991,7 +1021,99 @@ async def fetch_live_crypto_ticks() -> list[dict[str, Any]]:
                 return ticks
     except Exception:
         pass
+    # Global fallback 2: Kraken Public Spot Tickers (immune to Singapore/US Binance blocks)
+    kraken_pairs = {
+        "XXBTZUSD": "BTCUSDT",
+        "XETHZUSD": "ETHUSDT",
+        "SOLUSD": "SOLUSDT",
+        "BNBUSD": "BNBUSDT",
+        "XXRPZUSD": "XRPUSDT",
+        "ADAUSD": "ADAUSDT",
+        "AVAXUSD": "AVAXUSDT",
+        "XDGUSD": "DOGEUSDT",
+        "LINKUSD": "LINKUSDT",
+        "SUIUSD": "SUIUSDT",
+    }
+    try:
+        rk = await client.get(
+            "https://api.kraken.com/0/public/Ticker",
+            params={"pair": "XBTUSD,ETHUSD,SOLUSD,BNBUSD,XRPUSD,ADAUSD,AVAXUSD,DOGEUSD,LINKUSD,SUIUSD"},
+            timeout=4.5,
+        )
+        if rk.status_code == 200:
+            res_map = rk.json().get("result", {})
+            ticks = []
+            for k_pair, sym in kraken_pairs.items():
+                row = res_map.get(k_pair)
+                if not row:
+                    continue
+                last_px = float(row["c"][0])
+                open_px = float(row.get("o") or last_px)
+                chg = ((last_px - open_px) / open_px * 100.0) if open_px > 0 else 0.0
+                ticks.append(
+                    {
+                        "symbol": sym,
+                        "market": "crypto",
+                        "price": last_px,
+                        "change_pct": round(chg, 2),
+                        "high_24h": float(row["h"][1]),
+                        "low_24h": float(row["l"][1]),
+                        "volume_quote": float(row["v"][1]) * last_px,
+                    }
+                )
+            if ticks:
+                return ticks
+    except Exception:
+        pass
     return []
+
+
+async def fetch_live_equity_ticks() -> list[dict[str, Any]]:
+    """Fetch live quotes for open India NSE and US equities via Yahoo chart meta + NSE allIndices."""
+    sess = get_market_sessions()
+    ticks: list[dict[str, Any]] = []
+    targets: list[dict[str, Any]] = []
+    if sess["india"]["is_open"]:
+        targets.extend(INDIA_UNIVERSE)
+    if sess["us"]["is_open"]:
+        targets.extend(US_UNIVERSE)
+    if not targets:
+        return ticks
+
+    client = _get_http_client()
+
+    async def _one(meta: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            r = await client.get(
+                f"https://query1.finance.yahoo.com/v8/finance/chart/{meta['yahoo']}",
+                params={"range": "5d", "interval": "1d"},
+                timeout=3.5,
+            )
+            if r.status_code == 200:
+                res = r.json().get("chart", {}).get("result", [])
+                if res:
+                    m = res[0].get("meta", {})
+                    closes = [x for x in res[0].get("indicators", {}).get("quote", [{}])[0].get("close", []) if x is not None]
+                    px = float(m.get("regularMarketPrice") or (closes[-1] if closes else 0))
+                    if len(closes) >= 2:
+                        prev = float(closes[-2]) if abs(px - float(closes[-1])) < max(0.05, px * 0.0005) else float(closes[-1])
+                    else:
+                        prev = float(m.get("previousClose") or m.get("chartPreviousClose") or px)
+                    if px > 0:
+                        chg = ((px - prev) / prev * 100.0) if prev > 0 else 0.0
+                        mkt = "india" if meta["yahoo"].endswith(".NS") or meta["yahoo"].startswith("^") else "us"
+                        return {
+                            "symbol": meta["symbol"],
+                            "market": mkt,
+                            "price": round(px, 2),
+                            "change_pct": round(chg, 2),
+                        }
+        except Exception:
+            pass
+        return None
+
+    res_list = await asyncio.gather(*[_one(m) for m in targets])
+    return [x for x in res_list if x is not None]
 
 
 def get_market_sessions() -> dict[str, dict[str, Any]]:
@@ -1137,6 +1259,7 @@ async def get_option_chain_view(symbol: str, market: str | None = None, expiry: 
                 0.045,
                 asset["ai"]["signal"],
                 iv_rank=min(90.0, base_iv * 95.0),
+                full_chain_rows=rows,
             )
             return {
                 "symbol": meta["symbol"],
@@ -1192,31 +1315,41 @@ async def get_option_chain_view(symbol: str, market: str | None = None, expiry: 
             filtered.sort(key=lambda r: float(r.get("strikePrice") or 0))
             atm_idx = min(range(len(filtered)), key=lambda i: abs(float(filtered[i]["strikePrice"]) - spot)) if filtered else 0
             window = filtered[max(0, atm_idx - 10) : atm_idx + 11]
-            raw_rows = []
-            for r in window:
+
+            def _nse_row(r: dict[str, Any]) -> dict[str, Any]:
                 ce = r.get("CE") or {}
                 pe = r.get("PE") or {}
-                raw_rows.append(
-                    {
-                        "strike": float(r["strikePrice"]),
-                        "call_oi": float(ce.get("openInterest") or 0),
-                        "call_chg_oi": float(ce.get("changeinOpenInterest") or 0),
-                        "call_volume": float(ce.get("totalTradedVolume") or 0),
-                        "call_iv": float(ce.get("impliedVolatility") or 0) / 100.0,
-                        "call_ltp": float(ce.get("lastPrice") or 0),
-                        "put_oi": float(pe.get("openInterest") or 0),
-                        "put_chg_oi": float(pe.get("changeinOpenInterest") or 0),
-                        "put_volume": float(pe.get("totalTradedVolume") or 0),
-                        "put_iv": float(pe.get("impliedVolatility") or 0) / 100.0,
-                        "put_ltp": float(pe.get("lastPrice") or 0),
-                    }
-                )
+                return {
+                    "strike": float(r["strikePrice"]),
+                    "call_oi": float(ce.get("openInterest") or 0),
+                    "call_chg_oi": float(ce.get("changeinOpenInterest") or 0),
+                    "call_volume": float(ce.get("totalTradedVolume") or 0),
+                    "call_iv": float(ce.get("impliedVolatility") or 0) / 100.0,
+                    "call_ltp": float(ce.get("lastPrice") or 0),
+                    "put_oi": float(pe.get("openInterest") or 0),
+                    "put_chg_oi": float(pe.get("changeinOpenInterest") or 0),
+                    "put_volume": float(pe.get("totalTradedVolume") or 0),
+                    "put_iv": float(pe.get("impliedVolatility") or 0) / 100.0,
+                    "put_ltp": float(pe.get("lastPrice") or 0),
+                }
+
+            all_nse_rows = [_nse_row(r) for r in filtered if r.get("strikePrice") is not None]
+            raw_rows = [_nse_row(r) for r in window if r.get("strikePrice") is not None]
             if raw_rows:
                 try:
                     dte = max(1.0, float((datetime.strptime(chosen_exp, "%d-%b-%Y").replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)).days))
                 except Exception:
                     dte = 6.0
-                analyzed = analyze_option_chain(meta["symbol"], spot, raw_rows, dte, 0.068, ai_bias, iv_rank)
+                analyzed = analyze_option_chain(
+                    meta["symbol"],
+                    spot,
+                    raw_rows,
+                    dte,
+                    0.068,
+                    ai_bias,
+                    iv_rank,
+                    full_chain_rows=all_nse_rows,
+                )
                 return {
                     "symbol": meta["symbol"],
                     "name": meta["name"],
@@ -1256,7 +1389,16 @@ async def get_option_chain_view(symbol: str, market: str | None = None, expiry: 
             dte = max(1.0, float((datetime.strptime(chosen_exp, "%Y-%m-%d").replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)).days))
         except Exception:
             dte = 10.0
-        analyzed = analyze_option_chain(meta["symbol"], spot, window, dte, 0.045, ai_bias, iv_rank)
+        analyzed = analyze_option_chain(
+            meta["symbol"],
+            spot,
+            window,
+            dte,
+            0.045,
+            ai_bias,
+            iv_rank,
+            full_chain_rows=rows,
+        )
         return {
             "symbol": meta["symbol"],
             "name": meta["name"],
@@ -1282,3 +1424,324 @@ async def get_option_chain_view(symbol: str, market: str | None = None, expiry: 
         "expiries": expiries,
         **analyzed,
     }
+
+
+# Heavyweight Index Constituents for Real-Time Pullers & Draggers Analysis
+INDEX_CONSTITUENTS: dict[str, dict[str, Any]] = {
+    "NIFTY": {
+        "market": "india",
+        "currency": "INR",
+        "lot_size": 75,
+        "name": "NIFTY 50 Index",
+        "constituents": [
+            {"symbol": "HDFCBANK", "yahoo": "HDFCBANK.NS", "name": "HDFC Bank", "weight": 12.6},
+            {"symbol": "ICICIBANK", "yahoo": "ICICIBANK.NS", "name": "ICICI Bank", "weight": 8.5},
+            {"symbol": "RELIANCE", "yahoo": "RELIANCE.NS", "name": "Reliance Industries", "weight": 8.3},
+            {"symbol": "INFY", "yahoo": "INFY.NS", "name": "Infosys", "weight": 5.8},
+            {"symbol": "BHARTIARTL", "yahoo": "BHARTIARTL.NS", "name": "Bharti Airtel", "weight": 4.2},
+            {"symbol": "LT", "yahoo": "LT.NS", "name": "Larsen & Toubro", "weight": 4.0},
+            {"symbol": "ITC", "yahoo": "ITC.NS", "name": "ITC Ltd", "weight": 4.0},
+            {"symbol": "TCS", "yahoo": "TCS.NS", "name": "Tata Consultancy", "weight": 3.8},
+            {"symbol": "AXISBANK", "yahoo": "AXISBANK.NS", "name": "Axis Bank", "weight": 3.1},
+            {"symbol": "SBIN", "yahoo": "SBIN.NS", "name": "State Bank of India", "weight": 3.0},
+            {"symbol": "KOTAKBANK", "yahoo": "KOTAKBANK.NS", "name": "Kotak Mahindra Bank", "weight": 2.6},
+            {"symbol": "M&M", "yahoo": "M&M.NS", "name": "Mahindra & Mahindra", "weight": 2.3},
+            {"symbol": "BAJFINANCE", "yahoo": "BAJFINANCE.NS", "name": "Bajaj Finance", "weight": 2.1},
+            {"symbol": "HINDUNILVR", "yahoo": "HINDUNILVR.NS", "name": "Hindustan Unilever", "weight": 2.0},
+            {"symbol": "SUNPHARMA", "yahoo": "SUNPHARMA.NS", "name": "Sun Pharma", "weight": 1.8},
+            {"symbol": "NTPC", "yahoo": "NTPC.NS", "name": "NTPC Ltd", "weight": 1.6},
+            {"symbol": "MARUTI", "yahoo": "MARUTI.NS", "name": "Maruti Suzuki", "weight": 1.5},
+            {"symbol": "TATAMOTORS", "yahoo": "TATAMOTORS.NS", "name": "Tata Motors", "weight": 1.5},
+        ],
+    },
+    "BANKNIFTY": {
+        "market": "india",
+        "currency": "INR",
+        "lot_size": 30,
+        "name": "BANK NIFTY Index",
+        "constituents": [
+            {"symbol": "HDFCBANK", "yahoo": "HDFCBANK.NS", "name": "HDFC Bank", "weight": 28.5},
+            {"symbol": "ICICIBANK", "yahoo": "ICICIBANK.NS", "name": "ICICI Bank", "weight": 24.0},
+            {"symbol": "SBIN", "yahoo": "SBIN.NS", "name": "State Bank of India", "weight": 10.5},
+            {"symbol": "KOTAKBANK", "yahoo": "KOTAKBANK.NS", "name": "Kotak Mahindra Bank", "weight": 9.2},
+            {"symbol": "AXISBANK", "yahoo": "AXISBANK.NS", "name": "Axis Bank", "weight": 9.0},
+            {"symbol": "INDUSINDBK", "yahoo": "INDUSINDBK.NS", "name": "IndusInd Bank", "weight": 5.5},
+            {"symbol": "BANKBARODA", "yahoo": "BANKBARODA.NS", "name": "Bank of Baroda", "weight": 3.0},
+            {"symbol": "FEDERALBNK", "yahoo": "FEDERALBNK.NS", "name": "Federal Bank", "weight": 2.8},
+            {"symbol": "AUBANK", "yahoo": "AUBANK.NS", "name": "AU Small Finance Bank", "weight": 2.5},
+            {"symbol": "PNB", "yahoo": "PNB.NS", "name": "Punjab National Bank", "weight": 2.2},
+            {"symbol": "IDFCFIRSTB", "yahoo": "IDFCFIRSTB.NS", "name": "IDFC First Bank", "weight": 1.8},
+            {"symbol": "CANBK", "yahoo": "CANBK.NS", "name": "Canara Bank", "weight": 1.0},
+        ],
+    },
+    "SPY": {
+        "market": "us",
+        "currency": "USD",
+        "lot_size": 100,
+        "name": "SPDR S&P 500 ETF",
+        "constituents": [
+            {"symbol": "NVDA", "yahoo": "NVDA", "name": "NVIDIA Corp", "weight": 6.8},
+            {"symbol": "AAPL", "yahoo": "AAPL", "name": "Apple Inc", "weight": 6.7},
+            {"symbol": "MSFT", "yahoo": "MSFT", "name": "Microsoft Corp", "weight": 6.2},
+            {"symbol": "AMZN", "yahoo": "AMZN", "name": "Amazon.com", "weight": 3.9},
+            {"symbol": "GOOGL", "yahoo": "GOOGL", "name": "Alphabet Inc", "weight": 3.8},
+            {"symbol": "META", "yahoo": "META", "name": "Meta Platforms", "weight": 2.6},
+            {"symbol": "AVGO", "yahoo": "AVGO", "name": "Broadcom Inc", "weight": 2.1},
+            {"symbol": "TSLA", "yahoo": "TSLA", "name": "Tesla Inc", "weight": 1.9},
+            {"symbol": "BRK-B", "yahoo": "BRK-B", "name": "Berkshire Hathaway", "weight": 1.7},
+            {"symbol": "JPM", "yahoo": "JPM", "name": "JPMorgan Chase", "weight": 1.4},
+            {"symbol": "LLY", "yahoo": "LLY", "name": "Eli Lilly", "weight": 1.3},
+            {"symbol": "V", "yahoo": "V", "name": "Visa Inc", "weight": 1.1},
+        ],
+    },
+    "QQQ": {
+        "market": "us",
+        "currency": "USD",
+        "lot_size": 100,
+        "name": "Invesco QQQ (Nasdaq-100)",
+        "constituents": [
+            {"symbol": "AAPL", "yahoo": "AAPL", "name": "Apple Inc", "weight": 8.9},
+            {"symbol": "NVDA", "yahoo": "NVDA", "name": "NVIDIA Corp", "weight": 8.5},
+            {"symbol": "MSFT", "yahoo": "MSFT", "name": "Microsoft Corp", "weight": 8.0},
+            {"symbol": "AMZN", "yahoo": "AMZN", "name": "Amazon.com", "weight": 5.5},
+            {"symbol": "GOOGL", "yahoo": "GOOGL", "name": "Alphabet Inc", "weight": 5.1},
+            {"symbol": "AVGO", "yahoo": "AVGO", "name": "Broadcom Inc", "weight": 4.8},
+            {"symbol": "META", "yahoo": "META", "name": "Meta Platforms", "weight": 4.7},
+            {"symbol": "TSLA", "yahoo": "TSLA", "name": "Tesla Inc", "weight": 3.6},
+            {"symbol": "COST", "yahoo": "COST", "name": "Costco Wholesale", "weight": 2.6},
+            {"symbol": "NFLX", "yahoo": "NFLX", "name": "Netflix Inc", "weight": 2.4},
+            {"symbol": "AMD", "yahoo": "AMD", "name": "Advanced Micro Devices", "weight": 1.8},
+        ],
+    },
+}
+
+
+def _fetch_nse_variations_sync() -> dict[str, dict[str, Any]]:
+    """Fetch NSE live NIFTY & BANKNIFTY gainers/losers variations."""
+    out: dict[str, dict[str, Any]] = {}
+    try:
+        s = _nse_session()
+        hdr = {"Referer": "https://www.nseindia.com/market-data/live-equity-market", "Accept": "application/json"}
+        for side in ("gainers", "loosers"):
+            r = s.get(f"https://www.nseindia.com/api/live-analysis-variations?index={side}", headers=hdr, timeout=7)
+            if r.status_code == 200:
+                j = r.json()
+                for idx_key in ("NIFTY", "BANKNIFTY"):
+                    for row in j.get(idx_key, {}).get("data", []):
+                        sym = row.get("symbol")
+                        if sym:
+                            out[sym] = {
+                                "ltp": float(row.get("ltp") or 0),
+                                "prev_price": float(row.get("prev_price") or 0),
+                                "change_pct": float(row.get("perChange") or 0),
+                            }
+    except Exception:
+        pass
+    return out
+
+
+async def get_index_movers(index_symbol: str = "NIFTY") -> dict[str, Any]:
+    """Compute real-time index Pullers & Draggers + actionable Option Trading Co-Pilot."""
+    idx_key = index_symbol.strip().upper()
+    if idx_key not in INDEX_CONSTITUENTS:
+        idx_key = "NIFTY"
+
+    cache_key = f"index_movers:{idx_key}"
+    cached = _cache_get(cache_key, 15)
+    if cached is not None:
+        return cached
+
+    async def _compute() -> dict[str, Any]:
+        cfg = INDEX_CONSTITUENTS[idx_key]
+        mkt = cfg["market"]
+        client = _get_http_client()
+
+        oc_task = get_option_chain_view(idx_key, mkt)
+        nse_var_task = asyncio.to_thread(_fetch_nse_variations_sync) if mkt == "india" else asyncio.sleep(0, result={})
+
+        async def _fetch_constituent(c: dict[str, Any]) -> dict[str, Any] | None:
+            try:
+                r = await client.get(
+                    f"https://query1.finance.yahoo.com/v8/finance/chart/{c['yahoo']}",
+                    params={"range": "5d", "interval": "1d"},
+                    timeout=4.5,
+                )
+                if r.status_code == 200:
+                    res = r.json().get("chart", {}).get("result", [])
+                    if res:
+                        meta_y = res[0].get("meta", {})
+                        closes = [x for x in res[0].get("indicators", {}).get("quote", [{}])[0].get("close", []) if x is not None]
+                        vols = [x for x in res[0].get("indicators", {}).get("quote", [{}])[0].get("volume", []) if x is not None]
+                        px = float(meta_y.get("regularMarketPrice") or (closes[-1] if closes else 0))
+                        if len(closes) >= 2:
+                            prev = float(closes[-2]) if abs(px - float(closes[-1])) < 1e-3 else float(closes[-1])
+                        else:
+                            prev = float(meta_y.get("chartPreviousClose") or px)
+                        chg_pct = ((px - prev) / prev * 100.0) if prev > 0 else 0.0
+                        rvol = round((vols[-1] / (sum(vols[:-1]) / max(len(vols) - 1, 1))) if len(vols) >= 3 and sum(vols[:-1]) > 0 else 1.0, 2)
+                        return {
+                            "symbol": c["symbol"],
+                            "name": c["name"],
+                            "weight_pct": c["weight"],
+                            "price": round(px, 2),
+                            "prev_close": round(prev, 2),
+                            "change_pct": round(chg_pct, 2),
+                            "rvol": rvol,
+                        }
+            except Exception:
+                pass
+            return None
+
+        oc, nse_vars, *const_results = await asyncio.gather(
+            oc_task,
+            nse_var_task,
+            *[_fetch_constituent(c) for c in cfg["constituents"]],
+        )
+
+        spot = float(oc["metrics"]["spot"])
+        items: list[dict[str, Any]] = []
+        for c, res in zip(cfg["constituents"], const_results):
+            if res is None:
+                continue
+            if isinstance(nse_vars, dict) and c["symbol"] in nse_vars and nse_vars[c["symbol"]]["ltp"] > 0:
+                nv = nse_vars[c["symbol"]]
+                res["price"] = round(nv["ltp"], 2)
+                res["prev_close"] = round(nv["prev_price"] or res["prev_close"], 2)
+                res["change_pct"] = round(nv["change_pct"], 2)
+
+            pts_impact = round(spot * (c["weight"] / 100.0) * (res["change_pct"] / 100.0), 2)
+            res["pts_impact"] = pts_impact
+            res["market"] = mkt
+            items.append(res)
+
+        pullers = sorted([x for x in items if x["pts_impact"] > 0], key=lambda x: x["pts_impact"], reverse=True)
+        draggers = sorted([x for x in items if x["pts_impact"] < 0], key=lambda x: x["pts_impact"])
+        net_pull = round(sum(x["pts_impact"] for x in pullers), 2)
+        net_drag = round(sum(x["pts_impact"] for x in draggers), 2)
+        net_impact = round(net_pull + net_drag, 2)
+        advancers = len(pullers)
+        decliners = len(draggers)
+        breadth_pct = round((advancers / max(len(items), 1)) * 100.0, 1)
+
+        m = oc["metrics"]
+        pcr = float(m["pcr_oi"])
+        max_pain = float(m["max_pain"])
+        gamma_flip = float(m.get("gamma_flip") or m["atm_strike"])
+        iv_rank = float(m["iv_rank"])
+        lot_size = cfg["lot_size"]
+        chain_rows = oc["chain"]
+        atm_row = next((r for r in chain_rows if r["is_atm"]), chain_rows[len(chain_rows) // 2] if chain_rows else None)
+
+        bull_flow = net_impact > 0 and breadth_pct >= 58.0
+        bear_flow = net_impact < 0 and breadth_pct <= 42.0
+        divergent = not bull_flow and not bear_flow
+
+        reasons: list[str] = []
+        if pullers:
+            top_p = ", ".join(f"{p['symbol']} (+{p['pts_impact']} pts)" for p in pullers[:3])
+            reasons.append(f"Top Pullers: {top_p}")
+        if draggers:
+            top_d = ", ".join(f"{d['symbol']} ({d['pts_impact']} pts)" for d in draggers[:3])
+            reasons.append(f"Top Draggers: {top_d}")
+        reasons.append(
+            f"Breadth {advancers} Adv / {decliners} Dec ({breadth_pct}%) · Net Constituent Impact {net_impact:+.2f} pts"
+        )
+        reasons.append(
+            f"Option Chain Alignment: PCR {pcr} · Max Pain {max_pain} · Gamma Flip {gamma_flip} · Put Wall {m['put_wall_support']} / Call Wall {m['call_wall_resistance']}"
+        )
+
+        pcr_bull_floor = 0.65 if mkt == "us" else 0.75
+        pcr_bear_ceil = 1.25 if mkt == "us" else 1.20
+
+        suggested_trade: dict[str, Any] = {}
+        if bull_flow and pcr >= pcr_bull_floor:
+            verdict = "BULLISH — BUY CALL / BULL PUT SPREAD"
+            bias = "BULLISH"
+            if atm_row:
+                ltp = atm_row["call_ltp"]
+                suggested_trade = {
+                    "instrument": f"{idx_key} {atm_row['strike']} CE (ATM Call)",
+                    "action": "BUY CALL" if iv_rank < 58 else "SELL BULL PUT SPREAD",
+                    "strike": atm_row["strike"],
+                    "option_type": "CALL",
+                    "entry_premium": ltp,
+                    "stop_loss_premium": round(ltp * 0.70, 2),
+                    "target_premium": round(ltp * 1.45, 2),
+                    "delta": atm_row["call_delta"],
+                    "theta": atm_row["call_theta"],
+                    "lot_size": lot_size,
+                    "capital_per_lot": round(ltp * lot_size, 2),
+                }
+        elif bear_flow and pcr <= pcr_bear_ceil:
+            verdict = "BEARISH — BUY PUT / BEAR CALL SPREAD"
+            bias = "BEARISH"
+            if atm_row:
+                ltp = atm_row["put_ltp"]
+                suggested_trade = {
+                    "instrument": f"{idx_key} {atm_row['strike']} PE (ATM Put)",
+                    "action": "BUY PUT" if iv_rank < 58 else "SELL BEAR CALL SPREAD",
+                    "strike": atm_row["strike"],
+                    "option_type": "PUT",
+                    "entry_premium": ltp,
+                    "stop_loss_premium": round(ltp * 0.70, 2),
+                    "target_premium": round(ltp * 1.45, 2),
+                    "delta": atm_row["put_delta"],
+                    "theta": atm_row["put_theta"],
+                    "lot_size": lot_size,
+                    "capital_per_lot": round(ltp * lot_size, 2),
+                }
+        else:
+            verdict = "DIVERGENT / TUG-OF-WAR — NON-DIRECTIONAL OR WAIT"
+            bias = "NEUTRAL"
+            if atm_row:
+                straddle = round(atm_row["call_ltp"] + atm_row["put_ltp"], 2)
+                otm_puts = [r for r in chain_rows if r["strike"] < spot]
+                otm_calls = [r for r in chain_rows if r["strike"] > spot]
+                wing_pe = max(otm_puts, key=lambda r: r["put_oi"])["strike"] if otm_puts else m["put_wall_support"]
+                wing_ce = max(otm_calls, key=lambda r: r["call_oi"])["strike"] if otm_calls else m["call_wall_resistance"]
+                suggested_trade = {
+                    "instrument": f"{idx_key} Iron Condor ({wing_pe} PE / {wing_ce} CE)",
+                    "action": "IRON CONDOR / WAIT FOR BREAKOUT",
+                    "strike": atm_row["strike"],
+                    "option_type": "STRADDLE",
+                    "entry_premium": straddle,
+                    "stop_loss_premium": round(straddle * 1.25, 2),
+                    "target_premium": round(straddle * 0.70, 2),
+                    "delta": round(atm_row["call_delta"] + atm_row["put_delta"], 3),
+                    "theta": round(atm_row["call_theta"] + atm_row["put_theta"], 2),
+                    "lot_size": lot_size,
+                    "capital_per_lot": round(straddle * lot_size, 2),
+                }
+
+        payload = {
+            "symbol": idx_key,
+            "name": cfg["name"],
+            "market": mkt,
+            "currency": cfg["currency"],
+            "lot_size": lot_size,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "spot": spot,
+            "data_source": oc["data_source"],
+            "summary": {
+                "net_pull_pts": net_pull,
+                "net_drag_pts": net_drag,
+                "net_impact_pts": net_impact,
+                "advancers": advancers,
+                "decliners": decliners,
+                "breadth_pct": breadth_pct,
+                "divergent": divergent,
+            },
+            "pullers": pullers[:6],
+            "draggers": draggers[:6],
+            "all_constituents": sorted(items, key=lambda x: x["pts_impact"], reverse=True),
+            "option_metrics": m,
+            "option_trade_signal": {
+                "verdict": verdict,
+                "bias": bias,
+                "reasons": reasons,
+                "suggested_trade": suggested_trade,
+            },
+        }
+        return _cache_set(cache_key, payload)
+
+    return await _single_flight(f"sf:{cache_key}", _compute)

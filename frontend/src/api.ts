@@ -2,6 +2,7 @@ import type {
   AssetAnalysisResponse,
   BacktestResponse,
   FnoOverviewResponse,
+  IndexMoversResponse,
   MarketType,
   OptionChainResponse,
   OverviewResponse,
@@ -50,6 +51,8 @@ export const api = {
     if (market) params.set("market", market);
     return fetchJson<BacktestResponse>(`${BASE}/backtest/${encodeURIComponent(symbol)}?${params.toString()}`);
   },
+  getIndexMovers: (indexSymbol = "NIFTY") =>
+    fetchJson<IndexMoversResponse>(`${BASE}/movers/${encodeURIComponent(indexSymbol)}`),
   askAi: (question: string) =>
     fetchJson<{ answer: string; cards: any[] }>(`${BASE}/ai/ask`, {
       method: "POST",
